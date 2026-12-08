@@ -41,6 +41,11 @@ These are explicitly out of scope and will not be built:
 - Green reading, break estimation, or make/miss prediction.
 - Full-swing (non-putting) analysis. Load cases and sample rates differ substantially.
 - Absolute face angle relative to the target line. See §3.3.
+- **Numeric quality, skill or "putt score" ratings.** Report, never judge. A device
+  that grades a stroke asserts a standard, and 1.8° open is a miss for a tour player and
+  a fine putt for most people. The number is reported and the graphic carries the
+  intuition. Written into the contract here because a competitor ships a 0–100 score and
+  the idea will be re-proposed otherwise — see the 2026-09-22 competitive feature review.
 
 ### 1.2.1 Deferred — considered, postponed, not rejected
 
@@ -71,6 +76,37 @@ So it should be built as an **approximation, labelled as one**, and its accuracy
 after measurement rather than before. It would also be the first metric in this device whose
 accuracy depends on the golfer's consistency rather than on the instrument, which is worth
 being clear about before it ships.
+
+**Metrics the pipeline nearly already produces.** A 2026-09-22 review of Plus Putt Path
+(`2026-09-22-competitive-feature-review-design.md`) found several quantities this device
+computes internally and discards. They are listed here rather than in the first build because
+promoting them is a scope decision, not a technical one. None requires new sensing.
+
+- **Face-to-path differential.** Face angle minus path direction; both already in
+  `StrokeResult`. It is what determines where a putt starts, and it is a relationship between
+  two things the device measures rather than a measurement against a reference it lacks. It
+  does NOT escape §3.3 — an address-squareness error biases the face term and not the path
+  term, so nothing cancels.
+- **Face rotation rate at impact.** The gyro reading at the impact sample projected onto
+  measured gravity: one dot product, and **no integration at all.** Every other metric here is
+  an integral whose budget is dominated by drift; this one is a direct reading of the
+  best-characterised channel against a measured 0.22–0.24 dps floor. It may be the most
+  accurate number the device can produce. Reporting it is not a putter-type prior — invariant 1
+  forbids the algorithm keying off rotation, not the device reporting it.
+- **Total face rotation through the stroke.** `twist_angle` over a different interval.
+- **Absolute stroke timings.** Backstroke and forward-stroke milliseconds, time to contact, and
+  the pause at the top. The state machine has the indices. `StrokeResult` now reports the two
+  phase durations as well as their ratio, for the tempo screen; time to contact and the pause
+  at the top are not kept. Timing is this device's best-validated axis.
+- **Backswing and follow-through length, and their ratio.** Same track machinery as path, but
+  far better conditioned: the integration noise that inflates a 6 mm arc is negligible against
+  a backswing of a few hundred millimetres. The RATIO is better still, because a pivot-offset
+  error scales both lengths nearly equally and largely cancels — so it may be reportable while
+  the arc is not. Measure before claiming.
+- **Left-handed mirrored mode.** Every screen is framed "left is the target"; for a left-handed
+  golfer that is backwards. Pure UI, and a genuine gap rather than a nice-to-have.
+- **Compare-to-first-stroke, and local session history.** Permitted by §1.2, which rules out
+  cloud sync, accounts and history *beyond* on-device storage — not on-device history itself.
 
 ### 1.3 Project positioning
 
@@ -285,6 +321,10 @@ proud of the butt. This is mild counterbalancing and is generally perceived favo
 Because the same puck is used on every putter, added mass is a controlled constant across the
 validation study rather than a per-putter confound.
 
+**Corroborated externally.** Plus Putt Path, a shipping grip-mounted analyser, is 33 g (24 g
+device + 9 g adapter). A commercial product landing within 10% of this estimate is evidence
+the budget is realistic rather than optimistic.
+
 ### 5.5 Primary mechanical risk: mount compliance
 
 The base anchors into rubber. The device must resolve 1° through an impact shock event, and
@@ -304,6 +344,17 @@ with a soft mallet, and take an FFT of the ringdown.
 **Escalation path:** open the grip butt hole with a step drill and anchor an expanding collet
 into the steel shaft bore (~.580" ID). This is rigid but destructive to the grip and cannot be
 used on borrowed or demo putters.
+
+**Third option, between the two: a manufacturer-designed port.** SuperStroke Tech Port grips
+ship with a port in the butt intended to accept a sensor. It is more rigid than a barb in
+rubber, non-destructive, and available to anyone who buys that grip — found via a competitor
+that lists compatibility with it (2026-09-22 competitive feature review).
+
+This does NOT replace the barbed taper, because §5.6's whole point is tolerating grips the
+project does not control. Its value is as a **rigid reference for the tap test**: run §5.5
+against both mounts and the test stops being pass/fail and becomes a comparison, with the
+barb's compliance measured against a known-good mount rather than judged against a threshold.
+If the barb fails, it is also an escalation path that destroys nothing.
 
 *Amended 2026-12-07 (Will's decision).* The rule above does not say what rang, and a free
 putter has resonances of its own. **A peak below 200 Hz is first checked with a clamped
@@ -595,6 +646,23 @@ putt; a waggle, then a putt): the putt's face angle, tempo and speed match groun
 the C port makes the same decisions as the Python (`analysis/tests/test_session.py`,
 `test_c_session.py`).
 
+*Note, 2026-09-29, not an amendment.* A parallel change (commit `bc2d3d7`) instead re-took
+`g₀` and `b` from the last still window before the back-extrapolated onset, and replayed the
+samples since. The exits above were kept because they are ported and running on the board.
+Two cases it covered are still open under them, each a strict xfail in
+`analysis/tests/test_pipeline.py`:
+
+- **A slow re-aim.** One that never fails the 0.5 s stillness test is never re-captured: 2°
+  over 2 s reads 1.88° on a square stroke. A 2° re-aim over 0.5 s is re-captured correctly.
+- **A long address.** Attitude integrates from first stillness, so the window §7.2 relies on
+  becomes address time plus stroke time: 0.34° worst after a 10 s address, against under
+  0.04° after 1 s.
+
+**Also open, and measurable on the board in hand:** §6.4 monitors at 112.1 Hz and steps to
+896.8 on ADDRESS entry. Whether the QMI8658's gyro bias depends on its ODR and filter setting
+is not known. If it does, a bias taken during monitoring must never be used during a stroke.
+The harness runs at stroke rate throughout and cannot see this.
+
 All detection thresholds referenced above are deliberately left unnumbered here. They are
 derived empirically from the logged stroke corpus during Phase 2 and fixed in the Python
 notebook before the algorithm is ported to C (§7.6). Choosing them analytically ahead of real
@@ -827,6 +895,28 @@ calibration values — followed by raw int16 samples. Raw samples are stored rat
 metrics, so the corpus remains usable when the algorithm changes.
 
 The corpus is dumped over USB and is the input to the Python development workflow in §7.6.
+
+*Amended 2026-09-29 (Will's decisions).* Two changes, and the format they lead to is in
+`2026-09-29-stroke-logging-design.md`.
+
+- **Record sessions, not strokes.** The golfer starts and stops recording, and everything in
+  between is kept. A per-stroke record needs something on the device to decide what a stroke
+  is, and in Phase 2 that would be the placeholder thresholds that §7.1 and invariant 5 say
+  must come *from* this corpus. Selecting the corpus with them would bias it towards what they
+  already accept. Strokes are cut out offline. Per-stroke records remain the right thing for
+  the finished product.
+- **A raw partition, not LittleFS.** On the ESP32-S3 a flash write or erase disables the
+  cache on both cores, and the IMU is read directly with no FIFO, so a stall longer than one
+  sample period (~1.1 ms) loses samples. LittleFS erases on its own schedule during writes. An
+  append-only log erases only when told to (after a dump, at rest), and while recording only
+  programs one 256-byte page at a time. Wear levelling buys nothing at tens of cycles.
+
+Samples are stored **losslessly compressed** (per-axis differences, Rice-coded in 64-sample
+blocks). Every metric reads both sensors, so no channel can be dropped. Measured on the
+simulator at the board's noise floor, 2.3× on a noisy stroke. The partition is the 14.5 MB
+after a 2 MB app: about 22 minutes raw, roughly 50 at that ratio, before the board says what
+real room vibration does to it. A gap in the sensor's own sample index is recorded exactly,
+whatever caused it. That supersedes the per-stroke estimate above.
 
 ---
 

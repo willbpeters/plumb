@@ -12,6 +12,7 @@ __pycache__/
 firmware/test/*.exe
 firmware/test/obj/
 firmware/test/*.obj
+firmware/test/*.pdb
 
 # built by analysis/tools/cbuild.py build_ui()
 firmware/test/obj-lvgl/

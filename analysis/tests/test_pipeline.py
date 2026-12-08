@@ -629,3 +629,92 @@ def test_no_pivot_means_no_impact_speed_not_a_low_one():
         result = pipe.step(out.gyro_counts[i], out.accel_counts[i]) or result
     assert result.impact_speed_mps is None
     assert result.face_angle_deg == pytest.approx(0.0, abs=0.1)
+
+
+# -- The address reference -------------------------------------------------
+#
+# Carried over from bc2d3d7, which was written in parallel with the exits
+# above (ecb1caa) against the same parent and fixed the same class of defect a
+# different way: it re-took the address reference from the last stillness
+# before the back-extrapolated onset and replayed the samples since. The merge
+# kept the exits design, which is ported to C and running on the board, and
+# kept these tests. The first passes under it; the other two measure what it
+# does not reach. bc2d3d7's _rebase is the reference fix for both, not yet
+# reconciled with the rest test or ported.
+
+
+def _address_reaimed(address_s, reaim_deg, reaim_s):
+    """A stroke whose face is turned about the shaft by reaim_deg over reaim_s,
+    starting 1 s into address, then held. Physically consistent: attitude, body
+    rate and the accelerometer's view of gravity move together, because
+    simulate() derives the accelerometer from the attitude it is given. Truth
+    is the generator's face angle, 0 -- the stroke itself is unchanged."""
+    from dataclasses import replace
+
+    dt = 1.0 / SAMPLE_RATE_HZ
+    delta = np.radians(reaim_deg)
+    i0, i1 = int(1.0 / dt), int((1.0 + reaim_s) / dt)
+    traj = generate(StrokeParams(address_duration_s=address_s))
+    q_true, omega_true = traj.q_true.copy(), traj.omega_true.copy()
+    for i in range(i1 + 1):
+        u = np.clip((i - i0) / (i1 - i0), 0.0, 1.0)
+        phi = -delta * 0.5 * (1.0 - np.cos(np.pi * u)) + delta
+        phi_dot = (-delta * 0.5 * np.pi * np.sin(np.pi * u) / ((i1 - i0) * dt)
+                   if i0 <= i <= i1 else 0.0)
+        q_true[i] = quat.multiply(traj.q_true[i], quat.rot_z(phi))
+        omega_true[i] = np.array([0.0, 0.0, phi_dot])
+    return replace(traj, q_true=q_true, omega_true=omega_true)
+
+
+def _session_face(traj):
+    from plumb.session import Session
+
+    out = simulate(traj, SensorParams(), seed=1)
+    session = Session(Thresholds(), out.full_scale)
+    result = None
+    for g, a in zip(out.gyro_counts, out.accel_counts):
+        result = session.step(g, a) or result
+    return result
+
+
+def test_a_quick_reaim_during_address_is_not_counted_as_face_angle():
+    """Invariant 3: face angle is relative to the address the stroke starts
+    from, not the first stillness the device saw. The golfer settles 2 deg
+    shut, squares the face over half a second, holds, and strokes. Read from
+    first stillness this was 1.88 deg. The re-aim fails the rest test and the
+    settle passes it, so the session re-captures address."""
+    result = _session_face(_address_reaimed(3.0, -2.0, 0.5))
+    assert result is not None
+    assert result.face_angle_deg == pytest.approx(0.0, abs=0.1)
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "a re-aim slow enough never to fail the 0.5 s stillness test is never "
+    "re-captured: 2 deg over 2 s reads 1.88 deg (measured at the merge)"))
+def test_a_slow_reaim_during_address_is_not_counted_as_face_angle():
+    """The same re-aim over two seconds. Its rate peaks near 1.6 dps and its
+    0.5 s standard deviation stays under the 0.8 dps stillness threshold, so
+    the rest test never sees the golfer leave the pose, and the reference
+    stays where the face was first held."""
+    result = _session_face(_address_reaimed(4.0, -2.0, 2.0))
+    assert result is not None
+    assert result.face_angle_deg == pytest.approx(0.0, abs=0.1)
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "attitude is integrated from first stillness, so a 10 s address "
+    "integrates bias error for ~11.5 s: 0.340 deg worst (measured at the "
+    "merge) against under 0.04 deg after a 1 s address"))
+def test_a_long_address_does_not_lengthen_the_integration_window():
+    """Invariant 4 rests on drift having ~1.5 s to accumulate. That holds only
+    if integration starts at takeaway, or the bias is re-nulled close to it.
+    Five seeds at 0.28 dps with a slow bias walk."""
+    sensor = SensorParams(gyro_noise_dps=0.28, gyro_bias_dps=1.0,
+                          gyro_bias_walk_dps_per_s=0.01)
+    errors = []
+    for seed in range(5):
+        _, _, result = run_stroke(StrokeParams(address_duration_s=10.0),
+                                  sensor, seed=seed)
+        errors.append(abs(result.face_angle_deg))
+    print(f"\n  10 s address: worst face error {max(errors):.4f} deg")
+    assert max(errors) < 0.1

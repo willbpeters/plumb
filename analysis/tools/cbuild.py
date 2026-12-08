@@ -10,7 +10,17 @@ already written in, and the compiler is invoked directly rather than through a
 shell. One implementation -- the same reasoning that put the board connect
 sequence in tools/board.py.
 
-Falls back to cc/gcc/clang wherever one exists, so this is not tied to Windows.
+Falls back to cc/gcc/clang wherever one exists, so this is not tied to Windows,
+then to MSVC, then to `zig cc` from the `ziglang` wheel.
+
+Zig is last in the chain and first in importance. A system compiler is better
+when there is one -- it is what the device toolchain most resembles -- but the
+machine this was written on had none of the three, and the honest consequence
+was that the differential test skipped and the port went unverified. `ziglang`
+is a complete clang toolchain that arrives with `uv sync`, needs no admin
+rights and installs nothing system-wide, so the skip stops being reachable in
+normal use. The skip stays in the code for the machine that somehow has
+neither, because a loud skip is still better than a quiet pass.
 """
 
 import os
@@ -30,6 +40,9 @@ ACQ = REPO / "firmware" / "components" / "acq"
 ACQ_SOURCES = [HARNESS / "acqcheck.c",
                *(ACQ / "src" / f"{name}.c"
                  for name in ("ring", "seqcount", "jitter", "frame", "rate"))]
+REC = REPO / "firmware" / "components" / "rec"
+REC_SOURCES = [HARNESS / "reccheck.c",
+               *(REC / "src" / f"{name}.c" for name in ("crc32", "block", "log"))]
 LVGL = REPO / "firmware" / "third_party" / "lvgl"
 UI = REPO / "firmware" / "components" / "plumb_ui"
 
@@ -82,6 +95,21 @@ def _msvc():
     return cl, include, lib
 
 
+def _zig():
+    """Path to the zig executable from the `ziglang` wheel, if it is installed.
+
+    Imported rather than looked for on PATH: the wheel does not put anything on
+    PATH, and importing it is how you find out where it unpacked itself.
+    """
+    try:
+        import ziglang
+    except ImportError:
+        return None
+    zig = Path(ziglang.__file__).resolve().parent / ("zig.exe" if os.name == "nt"
+                                                     else "zig")
+    return zig if zig.is_file() else None
+
+
 def describe_toolchain() -> str:
     """What this machine would build with, for reporting in a skip or a log."""
     unix = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
@@ -90,6 +118,9 @@ def describe_toolchain() -> str:
     msvc = _msvc()
     if msvc:
         return f"msvc: {msvc[0]}"
+    zig = _zig()
+    if zig:
+        return f"zig: {zig}"
     return "none"
 
 
@@ -122,13 +153,8 @@ def build(name: str, *defines: str, sources: list[Path] | None = None,
                    *(str(s) for s in sources), "-lm", "-o", str(output)]
         environment = None
         label = f"unix:{Path(unix).name}"
-    else:
-        msvc = _msvc()
-        if msvc is None:
-            raise CompilerNotFound(
-                "no host C compiler found (looked for cc, gcc, clang, then "
-                "MSVC under Program Files)")
-        cl, include, lib = msvc
+    elif _msvc() is not None:
+        cl, include, lib = _msvc()
         objects = HARNESS / "obj"
         objects.mkdir(exist_ok=True)
         command = [str(cl), "-nologo", "-TC", "-O2", "-W4", "-WX",
@@ -150,6 +176,24 @@ def build(name: str, *defines: str, sources: list[Path] | None = None,
         environment["LIB"] = os.pathsep.join(str(p) for p in lib)
         label = "msvc"
 
+    else:
+        zig = _zig()
+        if zig is None:
+            raise CompilerNotFound(
+                "no host C compiler found (looked for cc, gcc, clang, then "
+                "MSVC under Program Files, then `zig cc` from the ziglang "
+                "wheel -- `uv sync` in analysis/ installs that one)")
+        # Same flags as the unix branch, because zig cc IS clang. Keeping them
+        # identical is deliberate: a warning that only one toolchain emits is a
+        # warning nobody sees.
+        command = [str(zig), "cc", "-std=c99", "-O2", "-Wall", "-Wextra",
+                   "-Werror", "-ffp-contract=off",
+                   *(f"-I{p}" for p in includes),
+                   *(f"-D{d}" for d in defines),
+                   *(str(s) for s in sources), "-lm", "-o", str(output)]
+        environment = None
+        label = "zig"
+
     result = subprocess.run(command, capture_output=True, text=True,
                             env=environment, cwd=str(HARNESS))
     if result.returncode != 0 or not output.is_file():
@@ -164,14 +208,19 @@ def build_acqcheck(name: str = "acqcheck.exe") -> BuildResult:
     """The acquisition core's pure-C modules, for tests/test_acq.py."""
     return build(name, sources=ACQ_SOURCES, includes=[ACQ / "include"])
 
-def _unix_objects(cc: str, flags: list[str], sources: list[Path],
+def build_reccheck(name: str = "reccheck.exe") -> BuildResult:
+    """The corpus log's pure-C modules, for tests/test_rec.py."""
+    return build(name, sources=REC_SOURCES, includes=[REC / "include"])
+
+
+def _unix_objects(cc: list[str], flags: list[str], sources: list[Path],
                   directory: Path) -> list[Path]:
     """Compile each source to an object, in parallel. cc has no -MP."""
     from concurrent.futures import ThreadPoolExecutor
 
     def one(source: Path):
         obj = directory / f"{source.stem}.o"
-        result = subprocess.run([cc, *flags, "-c", str(source), "-o", str(obj)],
+        result = subprocess.run([*cc, *flags, "-c", str(source), "-o", str(obj)],
                                 capture_output=True, text=True)
         return source, result
 
@@ -235,28 +284,37 @@ def build_ui(name: str = "uisnap.exe") -> BuildResult:
     fresh = stamp_file.is_file() and stamp_file.read_text() == stamp
     common = ["-DLV_CONF_INCLUDE_SIMPLE"]
 
+    # The same order as build(): a system cc, then MSVC, then zig cc.
     unix = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
-    if unix:
+    cc, label = ([unix], f"unix:{Path(unix).name}") if unix else (None, "")
+    if cc is None and _msvc() is None and _zig() is not None:
+        cc, label = [str(_zig()), "cc"], "zig"
+    if cc:
         lib_flags = ["-std=c99", "-O2", "-w", *common, f"-I{UI}", f"-I{LVGL}"]
         if not fresh:
             for group, directory in zip(groups, group_dirs):
-                _unix_objects(unix, lib_flags, group, directory)
+                _unix_objects(cc, lib_flags, group, directory)
             stamp_file.write_text(stamp)
         lib = [d / f"{s.stem}.o" for g, d in zip(groups, group_dirs) for s in g]
-        font_objs = _unix_objects(unix, lib_flags, fonts, our_dir)
-        command = [unix, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
+        font_objs = _unix_objects(cc, lib_flags, fonts, our_dir)
+        # The ~480 objects go in a response file: on Windows (zig cc) they
+        # overflow the 32K command line, as they would for cl. Forward slashes
+        # and quotes, which clang's and GCC's response-file parsers both read.
+        link = our_dir / "link.rsp"
+        link.write_text("\n".join(f'"{p.as_posix()}"'
+                                  for p in [*ours, *font_objs, *lib]))
+        command = [*cc, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror",
                    *common, f"-I{UI / 'include'}", f"-I{UI / 'src'}",
                    f"-I{UI}", "-isystem", str(LVGL),
-                   *(str(s) for s in ours), *(str(o) for o in font_objs + lib),
-                   "-lm", "-o", str(output)]
+                   f"@{link}", "-lm", "-o", str(output)]
         environment = None
-        label = f"unix:{Path(unix).name}"
     else:
         msvc = _msvc()
         if msvc is None:
             raise CompilerNotFound(
                 "no host C compiler found (looked for cc, gcc, clang, then "
-                "MSVC under Program Files)")
+                "MSVC under Program Files, then `zig cc` from the ziglang "
+                "wheel -- `uv sync` in analysis/ installs that one)")
         cl, include, lib_paths = msvc
         environment = dict(os.environ)
         environment["INCLUDE"] = os.pathsep.join(str(p) for p in include)

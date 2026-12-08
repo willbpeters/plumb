@@ -1,6 +1,6 @@
 # Handoff — Plumb
 
-**Date:** 2026-09-27 (firmware skeleton added; the rest as of 2026-09-25)
+**Date:** 2026-09-29 (parallel line merged; see "Merged 2026-09-29". Firmware skeleton 2026-09-27; the rest as of 2026-09-25)
 **For:** Claude Code, picking this project up cold
 **Supersedes:** the 2026-09-21 handoff. What changed since is under "This session
 (2026-09-25)" below; everything else still stands.
@@ -11,7 +11,7 @@
 
 1. `CLAUDE.md` — eight hard invariants. They are the decisions that fail silently.
 2. `docs/superpowers/specs/2026-09-15-putting-analyzer-design.md` — the spec, and the source
-   of truth. **It carries twelve marked amendments plus one added section (§1.2.1); see "Spec
+   of truth. **It carries thirteen marked amendments plus one added section (§1.2.1); see "Spec
    amendments" below.**
 3. `docs/bringup-results.md` — everything the real hardware has told us. **Read the last
    section first**; it corrects two numbers in the earlier ones and says so.
@@ -176,6 +176,29 @@ experiment confirmed it. It did.
    has not been run, cross-axis misalignment and the offset's temperature drift are not
    modelled, and the firmware will need the result in NVS and in each record's header (§11).
 
+7. **The address reference is still taken from the first stillness in two cases.** Found by a
+   parallel line of work (`bc2d3d7`), then measured again on this code at the merge. Both are
+   `xfail(strict=True)` in `test_pipeline.py`, under "The address reference":
+
+   - **A slow re-aim.** The rest test re-captures address after a waggle only if the stillness
+     window fails and then passes again. A re-aim slow enough never to fail the window is
+     counted as face angle: 2° over 2 s reads **1.88°** on a square stroke. The same re-aim
+     over 0.5 s is re-captured and reads 0.00 (that test passes).
+   - **A long address.** Attitude integrates from first stillness, so a 10 s address
+     integrates bias error for ~11.5 s where invariant 4 assumes ~1.5: **0.34°** worst over
+     five seeds at 0.28 dps with a bias walk, against under 0.04° after a 1 s address.
+
+   `bc2d3d7`'s `_rebase` fixed both in Python. At takeaway it re-took `g₀` and `b` from the
+   last still window before the back-extrapolated onset and replayed the buffered samples
+   since, so nothing is integrated in ADDRESS. It was not kept, because it conflicts with the
+   rest-test design that is ported to C and running on the board. Reconciling the two and
+   porting the result is its own piece of work. It changes when the reference is taken, so
+   it is Will's call.
+
+   Separately, and measurable on the board in hand: §6.4 steps the ODR from 112.1 to 896.8 Hz
+   on ADDRESS entry. It is not known whether the QMI8658's gyro bias depends on ODR and filter
+   setting. If it does, a bias taken while monitoring must never reach a stroke.
+
 **Resolved on 2026-09-21:** the FIFO sample loss (routed around), the corrupted FIFO reads
 (quantified, and no longer in the signal path), the intermittent init (soft reset + the
 datasheet's 15 ms, not the 150 ms it was first read as), and a capture defect that could
@@ -204,6 +227,57 @@ compares against ground truth.
 - **Corrected, not changed:** the pivot docstring claimed its filtering left the equation
   exact; it does not, and filtering the matrix instead was measured and is not better at the
   board's noise floor (table in `pivot.py`).
+
+### Merged 2026-09-29
+
+Five commits made in parallel from `c637ee7` (`6372ce3`..`bc2d3d7`) were merged into this
+line. Code: the remote side won `pipeline.py` and `pivot.py`, which are the versions ported to
+C. Open defect 7 is what that left open. Kept from the parallel line:
+
+- `docs/superpowers/specs/2026-09-22-competitive-feature-review-design.md`: a review against
+  Plus Putt Path, and a decision register for the metrics the pipeline computes and discards.
+  Parent spec §1.2 and §1.2.1 carry its amendments.
+- `docs/superpowers/specs/2026-09-22-hardware-purchasing-spec.md`: see the LiPo item under
+  "Blocked on Will".
+- `sweep.noise_breakdown_dps` now reports the last level before the first failure, not the
+  highest passing level.
+
+Also found on this machine, which builds C with `zig cc` (no MSVC): `build()`'s zig branch had
+merged in stale, ignoring the sources and includes it was given and building without
+`-ffp-contract=off`; `build_ui()` had no zig branch at all, so **all 54 UI tests had been
+skipping here**, and its link overflowed Windows' command line once it did. All fixed. One C
+port test compared double replays with `==` and is one ulp off under zig (a different libm);
+now 1e-12°, with the reason in the test.
+
+### Stroke logging (2026-09-29)
+
+Parent spec §11 amended (Will's decisions): **record sessions, not strokes**, so the corpus
+carries no trigger bias (invariant 5), on **a raw partition, not LittleFS**, because a flash
+erase stalls both cores and would drop samples mid-stroke.
+`docs/superpowers/specs/2026-09-29-stroke-logging-design.md` has the format.
+
+- **`components/rec`**, pure C: a lossless block encoder (per-axis differences, Rice-coded,
+  64-sample blocks with CRCs) and an append-only log that only ever programs one 256-byte page
+  per app-loop pass while recording. **`plumb/corpus.py`**, written from the design doc, decodes
+  it. `tests/test_rec.py`, 28 tests: the simulator's int16 samples come back bit
+  for bit through the C and the Python, with index gaps (lost samples recorded exactly),
+  full-scale jumps, a partition that fills, and power lost mid-page (keeps all but ~0.1 s).
+- **Compression, measured on the simulator: 2.32× on a noisy stroke**, 6.1× noiseless. The
+  gyro's sensor noise is most of what is left. 14.5 MB partition: ~22 min raw, ~50 min at that
+  ratio. Real room vibration will move it.
+- **`main/rec_port.c`**: console `l` start/stop, `e` then `Y` erase, `B` record-from-boot (NVS),
+  status in `?`. `firmware/partitions.csv`: 2 MB app, `corpus` the rest.
+  **`tools/rec_dump.py`**: `esptool read_flash` in 1 MB pieces, stops at erased flash;
+  `--summary IMAGE` decodes one.
+- **NOT BUILT: `rec_port.c` and the partition table have never been compiled.** ESP-IDF is not
+  installed on the machine this was written on. The pure-C parts are proven on the host.
+
+**Measure on the board, in order:** build and flash (the new partition table erases nothing
+the app uses, but `idf.py flash` must write it); `l`, hold still a minute, `l`, and read `lost`
+in the stop line. That is the question the design could not answer: whether a 256-byte page
+program fits inside a ~1.1 ms sample period. If `lost` is non-zero, the fix is the IRAM work
+next task 0 already lists (acquisition task, `qmi8658.c`, the GPIO ISR). Then the real
+compression ratio, and how long `e Y` takes.
 
 ---
 
@@ -423,7 +497,7 @@ is enough to see the resonance §5.5 looks for.
 
 ## Spec amendments already made
 
-Twelve amendments to existing text, each marked *Amended* in the spec with its reasoning, plus
+Thirteen amendments to existing text, each marked *Amended* in the spec with its reasoning, plus
 one new section. The four to §6.4 came from reading the datasheet or measuring the hardware;
 the §11 one is a consequence of the §6.4 rate change that was missed at the time; the §7.4 one
 records what the path code has actually done since the pivot estimate went in; the §4.4 one
@@ -442,6 +516,7 @@ records the charger the schematic actually shows; the §6.2 one records data-rea
 | 7.1 | forward only | **ABANDONED on rest or timeout before impact; DONE without path on timeout after** | A practice stroke waited in DOWNSWING forever with rendering suspended. Rest = the address test failing then passing again. Will's decision, amended 2026-09-28. |
 | 6.3 | LVGL code in IRAM, 96 KB heap | **LVGL in flash, 32 KB heap** | The stroke pipeline needed the internal SRAM; LVGL's heap peaked at 9,968 B. Rendering +5.6%. Amended 2026-09-28, Will's decision. |
 | 6.2 | "armed" undefined | **armed BACKSWING → FOLLOWTHROUGH, by the pipeline** | Arming at ADDRESS would freeze swipes whenever the putter lay still. Amended 2026-09-28, Will's decision. |
+| 11 | one record per stroke, LittleFS | **sessions, not strokes; a raw partition** | No trigger bias in the corpus (invariant 5); a LittleFS erase stalls both cores mid-stroke. Amended 2026-09-29, Will's decisions; format in `2026-09-29-stroke-logging-design.md`. |
 | 5.5 | < 200 Hz → escalate | **< 200 Hz → clamped control first; escalate only if the peak is the mount's** | Measured 2026-12-07: 148 Hz on the blade, 150–151 Hz with the puck taped to the grip — the putter's mode. Will's decision: mount passes. |
 | 1.2.1 | — | **new** | Distance approximation recorded as deferred, not rejected. Impact speed promoted to a first-build metric — it falls out of `v = ω × r` for free. |
 
@@ -506,6 +581,10 @@ unvalidated numbers fails the goal. Raise it once if it becomes relevant; do not
 
 ## Blocked on Will
 
+- **Build and flash the logging firmware, then one minute of `l`.** See "Stroke logging
+  (2026-09-29)" above: it has not been compiled. The dump also needs esptool, which ESP-IDF's
+  environment has; add it to `analysis/` (`uv add esptool`) if the dump should run from there.
+
 - **Run the accelerometer tumble.** `cd analysis; uv run python -m tools.accel_cal --port COM4
   --gravity 9.800` — six faces, then two poses of any kind, board still each time. It prints
   offset and gain and saves the raw pose means under `data/calibration/`. This says whether
@@ -517,7 +596,10 @@ unvalidated numbers fails the goal. Raise it once if it becomes relevant; do not
   Meter the polarity before first connection. **And not 400 mAh:** the schematic shows the
   charger set to **1 A** (ETA6098, R15 = 160 kΩ), which is 2.5C on the spec's 400 mAh cell.
   Fit at least 1000 mAh, or change R15; confirm the board is Rev3 from its silkscreen first.
-  Spec §4.4 amended 2026-09-26; details in `docs/bringup-results.md`.
+  Spec §4.4 amended 2026-09-26; details in `docs/bringup-results.md`. **But a ≥1000 mAh cell
+  does not fit the Ø37.5 mm puck.** `docs/superpowers/specs/2026-09-22-hardware-purchasing-spec.md`
+  §1 reached the same 1 A finding independently and works through the options: rework R15,
+  a bigger puck, or a cell rated for 2.5C charge. Read it before buying.
 - ~~**The 906.86 Hz decision.**~~ **Decided 2026-09-27:** measure the rate at startup. See
   next task 1.
 
