@@ -177,6 +177,78 @@ Not started. Blocked on two things: a putter with a printed base, and defect 2 �
 an FFT of non-uniformly sampled data with a fifth of its samples missing would
 not be meaningful.
 
+**2026-11-05: the instrument exists; no strike measured yet.** The base is printed.
+Neither old blocker applies to the route taken: the product firmware's `T` command
+(`firmware/main/tap.c`) reconfigures the IMU to ODR setting 0010 with both LPFs and
+SyncSample off, and reads TIMESTAMP..AZ_H (11 bytes, accelerometer only) on each
+DRDY edge into RAM, freed from the stroke pipeline. Then it prints and reboots.
+`analysis/tools/tap_test.py` drives it; `plumb/tap.py` does the spectrum, tested
+against synthetic ringdowns (150–850 Hz recovered to ≤1.5 Hz, 2.3 Hz at 850 Hz
+where the image leaks in).
+
+Measured on the board, no strike, 2 runs: **7300 of 7300 samples, 0 lost, 0
+duplicated, 0 late** (no DRDY edge during any read), read max **402 µs** against a
+551 µs period, **1813.81 Hz** = exactly 2 × the 906.9065 Hz stroke rate measured
+straight after (same oscillator). DRDY does fire without SyncSample. Nyquist
+907 Hz. Not known: how well the part's own decimation suppresses content above
+Nyquist (the datasheet does not say).
+
+**2026-12-07: the tap test, measured. 148 Hz, and it is the putter, not the mount.**
+Blade putter, redone housing, board on USB. Every capture 7300 of 7300 samples, 0 lost,
+0 duplicated, 0 late, read max 402–403 µs, 1813.5–1813.7 Hz. Raw dumps in `data/tap/`,
+re-analysed with `uv run python -m tools.tap_test --file <dump>`.
+
+*A putt is not a tap.* The first try was a real putt at a ball, held one-handed
+(`20261207-202708-blade-1`). The strike peaked at **0.67 g** at the grip and rose over ~20
+samples (11 ms): a push, not a ping. The 500 ms window after it is mostly follow-through,
+and its "peaks" at 29–42 Hz are that motion. The tool called it COMPLIANT at 31 Hz; that
+verdict is meaningless and is discarded. Two things follow. The tap test needs the putter
+at rest and a sharp strike on the head. And **a real putt reaches ~0.7 g at the grip**,
+against the 100 m/s² (~10 g) placeholder impact trigger in `main/stroke_config.c` —
+one stroke, so not a threshold (invariant 5), but a sign the placeholder is far off.
+
+*Free putter, struck.* Putter lying on a folded towel, the head tapped once with a hard
+handle (`blade-flat-1..3`). Strikes 15, 23, 22 g; runs 2 and 3 clipped for 1–2 samples.
+
+| run | strongest | others |
+|---|---|---|
+| flat-1 | **148.1 Hz** | 269.9, 40.5, 342.7, 481.1 |
+| flat-2 | **147.9 Hz** | 234.0, 153.0, 331.0, 478.6 |
+| flat-3 | 271.4 Hz | **147.9**, 252.8, 40.5, 152.8 |
+
+The 148 Hz mode is in every run, within 0.2 Hz. Band-passed ±7%: it sits mostly on board
+Z (along the shaft) and Y, little on X, envelope decay τ ≈ 90 ms (Q ≈ 43). The 40 Hz
+peak is heavily damped (Q ≈ 15) and is most likely the putter rocking on the towel.
+Spec §5.5 puts 148 Hz on the compliant side of its 200 Hz line. But a free tap cannot say
+*what* rang: the shaft, grip and head have modes of their own.
+
+*Clamped control.* The same, with the housing taped hard to the grip so it cannot move
+on its own (`blade-clamped-1..3`). Strikes 15–20 g, none clipped.
+
+| run | strongest | the ~148 Hz mode |
+|---|---|---|
+| clamped-1 | 270.5 Hz | 150.3 Hz, power 0.23 |
+| clamped-2 | 42.3 Hz | 151.4 Hz, power 0.27 |
+| clamped-3 | 271.0 Hz | 150.3 Hz, power 0.49 |
+
+Clamping moved the mode **+2.4 Hz (1.6%)**, the same in all three runs, and lowered its
+share of the ringdown. A mode of the puck moving on its mount would have risen sharply or
+vanished when the mount was bypassed; this one barely moved. **The 148 Hz mode belongs to
+the putter.** The mount contributes a little (the consistent shift says the tape stiffened
+something), not the resonance. Recorded as a §5.5 amendment; Will's decision: the mount
+passes, no escalation.
+
+What this does not show:
+- **Tape is not a rigid clamp.** If it were softer than the housing's own fit, clamping
+  would change nothing either way. The repeatable 2.4 Hz shift says it did stiffen the joint.
+- **The putter lay on a towel, not in hands.** Hands damp and hold the grip differently.
+  Expected to be calmer in use, not measured.
+- **Nothing above 907 Hz.** A mode above Nyquist folds down to a false lower frequency
+  unless the part's decimation removed it. 148 Hz stayed put when the mount changed, which
+  is not what an aliased mount mode would do, but this does not rule out a real mode above
+  Nyquist.
+- **One putter, one housing.** The blade only.
+
 ---
 
 ## Other observations

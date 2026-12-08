@@ -32,6 +32,16 @@ esp_err_t qmi8658_init(i2c_master_bus_handle_t bus);
  * releases it. ESP_ERR_NOT_FOUND if Avail never came up. */
 esp_err_t qmi8658_read_locked(qmi8658_sample *out);
 
+/* Tap test only (parent spec 5.5): 1793.6 Hz nominal, both low-pass filters
+ * off, SyncSample off. There is no way back but a reset, so the product
+ * configuration is only ever the one qmi8658_init() writes. */
+esp_err_t qmi8658_enter_tap_mode(void);
+
+/* Tap mode's read: TIMESTAMP through AZ_H, 11 bytes, no lock. The gyro runs
+ * (6DOF at one common ODR is the documented configuration) but is not read:
+ * its 6 more bytes do not fit in the period. */
+esp_err_t qmi8658_read_tap(uint32_t *timestamp, int16_t accel[3]);
+
 /* The init stage reached: on failure, the stage that failed. */
 int qmi8658_init_step(void);
 

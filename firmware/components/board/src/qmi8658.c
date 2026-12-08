@@ -25,6 +25,7 @@
 #define REG_FIFO_CTRL 0x14
 #define REG_STATUSINT 0x2D
 #define REG_TIMESTAMP_L 0x30
+#define REG_AZ_H 0x3A
 #define REG_GZ_H 0x40
 #define REG_RESET_RESULT 0x4D
 #define REG_RESET 0x60
@@ -41,6 +42,13 @@
 #define CTRL3_GYRO_256DPS_896HZ ((0x04 << 4) | 0x03)
 #define CTRL5_STROKE_FILTERS 0x10 /* gyro LPF on, mode 00; accel LPF off */
 #define CTRL7_SYNC_6DOF 0x83      /* SyncSample, DRDY_DIS=0, gEN, aEN (13.2.2) */
+#define CTRL7_OFF 0x00
+#define CTRL7_6DOF 0x03           /* no SyncSample, DRDY_DIS=0, gEN, aEN */
+/* Tap test (parent spec 5.5): ODR setting 0010, 1793.6 Hz nominal, both
+ * low-pass filters off -- the resonance it hunts is above 500 Hz. */
+#define CTRL2_ACCEL_16G_1793HZ ((0x03 << 4) | 0x02)
+#define CTRL3_GYRO_256DPS_1793HZ ((0x04 << 4) | 0x02)
+#define CTRL5_NO_FILTERS 0x00
 #define FIFO_CTRL_BYPASS 0x00     /* bypass: DRDY enabled (6.3) */
 #define CTRL9_CMD_ACK 0x00
 #define CTRL9_CMD_AHB_CLOCK_GATING 0x12
@@ -57,6 +65,7 @@
 #define AVAIL_POLLS 4
 #define BLOCK_BYTES (REG_GZ_H - REG_TIMESTAMP_L + 1) /* 17 */
 #define SAMPLE_OFFSET 5 /* past TIMESTAMP (3) and TEMP (2) */
+#define TAP_BLOCK_BYTES (REG_AZ_H - REG_TIMESTAMP_L + 1) /* 11 */
 
 static i2c_master_dev_handle_t s_dev;
 static int s_step;
@@ -227,5 +236,35 @@ esp_err_t qmi8658_read_locked(qmi8658_sample *out)
     }
     out->statusint = status;
     out->polls = polls;
+    return ESP_OK;
+}
+
+esp_err_t qmi8658_enter_tap_mode(void)
+{
+    esp_err_t err;
+    /* Sensors off while the rate changes, then on again without SyncSample:
+     * the locked read costs ~700 us and the period here is ~550 us. */
+    if ((err = write_verified(REG_CTRL7, CTRL7_OFF)) != ESP_OK) return err;
+    if ((err = write_verified(REG_CTRL2, CTRL2_ACCEL_16G_1793HZ)) != ESP_OK) return err;
+    if ((err = write_verified(REG_CTRL3, CTRL3_GYRO_256DPS_1793HZ)) != ESP_OK) return err;
+    if ((err = write_verified(REG_CTRL5, CTRL5_NO_FILTERS)) != ESP_OK) return err;
+    if ((err = write_verified(REG_CTRL7, CTRL7_6DOF)) != ESP_OK) return err;
+    vTaskDelay(pdMS_TO_TICKS(GYRO_TURN_ON_MS));
+    return ESP_OK;
+}
+
+esp_err_t qmi8658_read_tap(uint32_t *timestamp, int16_t accel[3])
+{
+    uint8_t block[TAP_BLOCK_BYTES];
+    const esp_err_t err = read_regs(REG_TIMESTAMP_L, block, sizeof(block));
+    if (err != ESP_OK) {
+        return err;
+    }
+    *timestamp = (uint32_t)block[0] | ((uint32_t)block[1] << 8) |
+                 ((uint32_t)block[2] << 16);
+    const uint8_t *s = block + SAMPLE_OFFSET;
+    for (int axis = 0; axis < 3; axis++) {
+        accel[axis] = (int16_t)((uint16_t)s[2 * axis + 1] << 8 | s[2 * axis]);
+    }
     return ESP_OK;
 }

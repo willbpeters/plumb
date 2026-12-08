@@ -26,4 +26,32 @@ acq_ring *acq_ring_handle(void);
 
 void acq_counters_get(acq_counters *out);
 
+/* ---- Tap test (parent spec 5.5) -------------------------------------------
+ *
+ * One-way: the acquisition task leaves the stroke configuration for
+ * qmi8658_enter_tap_mode() and never returns to it, and the ring stops
+ * filling. The caller reboots afterwards. */
+
+typedef struct {
+    uint32_t timestamp; /* the sensor's 24-bit sample counter */
+    uint32_t edge_us;   /* esp_timer at the DRDY edge */
+    int16_t accel[3];   /* raw counts, +-16 g */
+    uint8_t edges;      /* DRDY edges since the previous read: 1 unless behind */
+    uint8_t late;       /* 1: the next edge came before this read ended, so
+                         * the registers may have changed under it */
+} acq_tap_sample;
+
+typedef struct {
+    esp_err_t mode_result;  /* qmi8658_enter_tap_mode() */
+    uint32_t stored;
+    uint32_t read_errors;
+    uint32_t drdy_timeouts;
+    uint32_t read_us_max;   /* edge to the end of the read */
+} acq_tap_stats;
+
+/* Switch the IMU to tap mode, fill `out` with `capacity` reads, return. Blocks
+ * the caller (not the acquisition task) for capacity / ODR seconds plus the
+ * gyro turn-on. Call from a task other than the acquisition task. */
+void acq_tap_capture(acq_tap_sample *out, uint32_t capacity, acq_tap_stats *stats);
+
 #endif /* ACQ_ACQ_H */

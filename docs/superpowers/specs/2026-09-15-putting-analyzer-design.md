@@ -305,6 +305,19 @@ with a soft mallet, and take an FFT of the ringdown.
 into the steel shaft bore (~.580" ID). This is rigid but destructive to the grip and cannot be
 used on borrowed or demo putters.
 
+*Amended 2026-12-07 (Will's decision).* The rule above does not say what rang, and a free
+putter has resonances of its own. **A peak below 200 Hz is first checked with a clamped
+control**: the same strike with the puck clamped hard to the grip, bypassing the mount. A peak
+that rises sharply or vanishes is the mount, and escalates. One that stays put is the
+putter's, and does not. The procedure as run: putter lying on a towel, the head struck with a
+hard handle (a held putter cannot be struck one-handed, and a real putt reaches only ~0.7 g
+at the grip, too soft to excite anything), 1793.6 Hz nominal, accelerometer only, LPFs off.
+
+Result on the blade putter: a mode at **148 Hz** in all three free strikes, which moved only
+to **150–151 Hz** with the puck taped to the grip. It is the putter's; **the mount passes**,
+and the escalation is not taken. Evidence and limits (tape is not a perfect clamp; nothing
+seen above the 907 Hz Nyquist) in `docs/bringup-results.md`, 2026-12-07.
+
 ### 5.6 Grip compatibility survey
 
 Before the base geometry is finalized, the butt-end construction of every putter in the study

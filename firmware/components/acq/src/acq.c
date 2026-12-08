@@ -23,6 +23,15 @@ static TaskHandle_t s_starter;
 static esp_err_t s_init_result;
 static volatile uint32_t s_edge_us;
 
+/* Tap capture request: written by the caller before it sets s_tap_request,
+ * read by the acquisition task after it sees the flag. */
+static acq_tap_sample *s_tap_out;
+static uint32_t s_tap_capacity;
+static acq_tap_stats *s_tap_stats;
+static TaskHandle_t s_tap_waiter;
+static volatile bool s_tap_request;
+#define TAP_GIVE_UP_TIMEOUTS 10 /* a second with no DRDY edge */
+
 static uint16_t clamp16(uint32_t us)
 {
     return us > 0xFFFFu ? 0xFFFFu : (uint16_t)us;
@@ -56,6 +65,57 @@ static esp_err_t start_drdy(void)
     return gpio_isr_handler_add(BOARD_PIN_IMU_INT2, drdy_isr, NULL);
 }
 
+/* Runs on the acquisition task and never returns: the stroke configuration is
+ * gone, and only a reset brings it back. */
+static void tap_run(void)
+{
+    acq_tap_stats *st = s_tap_stats;
+    memset(st, 0, sizeof(*st));
+    st->mode_result = qmi8658_enter_tap_mode();
+    if (st->mode_result == ESP_OK) {
+        /* Edges from the old rate and the turn-on are not samples. */
+        ulTaskNotifyTake(pdTRUE, 0);
+        uint32_t timeouts = 0;
+        while (st->stored < s_tap_capacity && timeouts < TAP_GIVE_UP_TIMEOUTS) {
+            const uint32_t edges = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(DRDY_TIMEOUT_MS));
+            if (edges == 0) {
+                st->drdy_timeouts++;
+                timeouts++;
+                continue;
+            }
+            timeouts = 0;
+            const uint32_t edge_us = s_edge_us;
+            acq_tap_sample *out = &s_tap_out[st->stored];
+            if (qmi8658_read_tap(&out->timestamp, out->accel) != ESP_OK) {
+                st->read_errors++;
+                continue;
+            }
+            const uint32_t done_us = (uint32_t)esp_timer_get_time();
+            if (done_us - edge_us > st->read_us_max) {
+                st->read_us_max = done_us - edge_us;
+            }
+            out->edge_us = edge_us;
+            out->edges = (uint8_t)(edges > 255 ? 255 : edges);
+            out->late = (s_edge_us != edge_us) ? 1 : 0;
+            st->stored++;
+        }
+    }
+    xTaskNotifyGive(s_tap_waiter);
+    for (;;) {
+        vTaskDelay(portMAX_DELAY);
+    }
+}
+
+void acq_tap_capture(acq_tap_sample *out, uint32_t capacity, acq_tap_stats *stats)
+{
+    s_tap_out = out;
+    s_tap_capacity = capacity;
+    s_tap_stats = stats;
+    s_tap_waiter = xTaskGetCurrentTaskHandle();
+    __atomic_store_n(&s_tap_request, true, __ATOMIC_RELEASE);
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+}
+
 static void acq_task(void *arg)
 {
     (void)arg;
@@ -69,6 +129,9 @@ static void acq_task(void *arg)
     }
 
     for (;;) {
+        if (__atomic_load_n(&s_tap_request, __ATOMIC_ACQUIRE)) {
+            tap_run();
+        }
         const uint32_t edges = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(DRDY_TIMEOUT_MS));
         if (edges == 0) {
             s_counters.drdy_timeouts++;

@@ -14,6 +14,8 @@
  *   m  measure the IMU's sample rate again (also done at boot)
  *   1, d  acknowledged: the only rate and read path this firmware has
  *   9, f  refused: max rate and the FIFO path are not on this firmware
+ *   T  tap test (parent spec 5.5): record ~4 s at 1793.6 Hz, print, reboot.
+ *      Capital, because it ends the session.
  */
 
 #include "acq/acq.h"
@@ -25,6 +27,7 @@
 #include "gate.h"
 #include "stream.h"
 #include "stroke.h"
+#include "tap.h"
 #include "uart_io.h"
 #include "ui_port.h"
 
@@ -65,6 +68,12 @@ static void console(char c)
     case 'j': stream_jitter_report(); break;
     case 'm': stream_measure_rate(); uart_io_printf("# measuring sample rate\n"); break;
     case '?': status(); break;
+    case 'T':
+        if (s_imu_result == ESP_OK) {
+            tap_run(); /* does not return */
+        }
+        uart_io_printf("# tap: IMU not running\n");
+        break;
     case 'x':
         ui_port_render_reset();
         if (ui) {
@@ -93,7 +102,7 @@ static void app_task(void *arg)
     }
     stream_init();
     status();
-    uart_io_printf("# ready: s b c a o x j m r n p ?\n");
+    uart_io_printf("# ready: s b c a o x j m r n p ? T\n");
     for (;;) {
         int c;
         while ((c = uart_io_getc()) >= 0) {

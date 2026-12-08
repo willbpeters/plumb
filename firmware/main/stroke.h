@@ -13,4 +13,8 @@ void stroke_feed(uint32_t index, const acq_record *r);
 
 void stroke_status(void);
 
+/* Stop the pipeline for good and free its internal SRAM (the tap test needs
+ * it; the board reboots afterwards). */
+void stroke_release(void);
+
 #endif /* STROKE_H */

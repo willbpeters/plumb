@@ -11,7 +11,7 @@
 
 1. `CLAUDE.md` — eight hard invariants. They are the decisions that fail silently.
 2. `docs/superpowers/specs/2026-09-15-putting-analyzer-design.md` — the spec, and the source
-   of truth. **It carries eleven marked amendments plus one added section (§1.2.1); see "Spec
+   of truth. **It carries twelve marked amendments plus one added section (§1.2.1); see "Spec
    amendments" below.**
 3. `docs/bringup-results.md` — everything the real hardware has told us. **Read the last
    section first**; it corrects two numbers in the earlier ones and says so.
@@ -91,7 +91,8 @@ experiment confirmed it. It did.
    (1.4× σ spread within a batch — real, 30σ, but smaller than the 3× recorded earlier; the
    earlier figure was taken with a capture pipeline that could splice in stale frames). No
    longer on the path to the first build, but it is **the only way to sample above ~1.1 kHz**,
-   so §9.5's tap test needs it fixed or needs a different plan.
+   so §9.5's tap test needs it fixed or needs a different plan. *(2026-12-07: not needed — the
+   tap test ran at 1793.6 Hz by direct polling and is done; see §5.5's amendment.)*
 2. **Path arc magnitude: the 61% shortfall is fixed, and it uncovered a second defect.**
    The pipeline computed face velocity as `omega x r`, assuming the sensor does not translate.
    It does — the putter swings about the hands, so the face travels on `r + d`, 1.4 m against
@@ -411,7 +412,9 @@ significant digits. Use running means (Welford), and measure it with the harness
 Capture motion windows, not strokes — see §2.1 of the instrument spec for why that ordering
 matters, and invariant 5 for why thresholds cannot come first.
 
-The tap test (§5.5) is still the highest-risk unknown in the project, and it is still blocked on
+**Tap test done 2026-12-07 — the mount passes** (148 Hz mode, shown by a clamped control to be
+the putter's, not the mount's; spec §5.5 amended, evidence in `docs/bringup-results.md`). The
+paragraph below is the history. The tap test (§5.5) was the highest-risk unknown in the project, blocked on
 a printed base *and* on sampling above 1 kHz. The untried option for the second: 1793.6 Hz with
 direct polling and the timestamp dropped from the read, which buys the headroom. Nyquist 896 Hz
 is enough to see the resonance §5.5 looks for.
@@ -420,7 +423,7 @@ is enough to see the resonance §5.5 looks for.
 
 ## Spec amendments already made
 
-Eleven amendments to existing text, each marked *Amended* in the spec with its reasoning, plus
+Twelve amendments to existing text, each marked *Amended* in the spec with its reasoning, plus
 one new section. The four to §6.4 came from reading the datasheet or measuring the hardware;
 the §11 one is a consequence of the §6.4 rate change that was missed at the time; the §7.4 one
 records what the path code has actually done since the pivot estimate went in; the §4.4 one
@@ -439,6 +442,7 @@ records the charger the schematic actually shows; the §6.2 one records data-rea
 | 7.1 | forward only | **ABANDONED on rest or timeout before impact; DONE without path on timeout after** | A practice stroke waited in DOWNSWING forever with rendering suspended. Rest = the address test failing then passing again. Will's decision, amended 2026-09-28. |
 | 6.3 | LVGL code in IRAM, 96 KB heap | **LVGL in flash, 32 KB heap** | The stroke pipeline needed the internal SRAM; LVGL's heap peaked at 9,968 B. Rendering +5.6%. Amended 2026-09-28, Will's decision. |
 | 6.2 | "armed" undefined | **armed BACKSWING → FOLLOWTHROUGH, by the pipeline** | Arming at ADDRESS would freeze swipes whenever the putter lay still. Amended 2026-09-28, Will's decision. |
+| 5.5 | < 200 Hz → escalate | **< 200 Hz → clamped control first; escalate only if the peak is the mount's** | Measured 2026-12-07: 148 Hz on the blade, 150–151 Hz with the puck taped to the grip — the putter's mode. Will's decision: mount passes. |
 | 1.2.1 | — | **new** | Distance approximation recorded as deferred, not rejected. Impact speed promoted to a first-build metric — it falls out of `v = ω × r` for free. |
 
 Also corrected in `analysis/plumb/sensor.py`: the full-scale divisor is 2¹⁵, not `INT16_MAX`.
@@ -508,9 +512,7 @@ unvalidated numbers fails the goal. Raise it once if it becomes relevant; do not
   open defect 6 is a 2% problem or a 25% one on this unit. (9.800 is for Sacramento; pass local
   g if elsewhere.)
 
-- **Print a base.** The tap test (§5.5) is still the highest-risk unknown in the project and it
-  has not started. If the mount resonates below ~200 Hz, §5.5's escalation runs *before* any
-  further firmware work.
+- ~~**Print a base.**~~ **Done, and the tap test passed (2026-12-07).** See §5.5's amendment.
 - **A LiPo with an MX1.25 connector** — §4.4. Most hobby cells ship JST-PH, which will not mate.
   Meter the polarity before first connection. **And not 400 mAh:** the schematic shows the
   charger set to **1 A** (ETA6098, R15 = 160 kΩ), which is 2.5C on the spec's 400 mAh cell.

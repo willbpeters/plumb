@@ -111,8 +111,25 @@ static void report(const pl_stroke_result *r)
                    (unsigned long)s_lost_in_stroke, (unsigned long)s_done_us);
 }
 
+static bool s_released;
+
+void stroke_release(void)
+{
+    s_released = true;
+    s_running = false;
+    heap_caps_free(s_track.m);
+    heap_caps_free(s_track.v);
+    heap_caps_free(s_session_mem);
+    s_track.m = NULL;
+    s_track.v = NULL;
+    s_session_mem = NULL;
+}
+
 void stroke_feed(uint32_t index, const acq_record *r)
 {
+    if (s_released) {
+        return;
+    }
     if (!s_running) {
         acq_rate_estimate rate;
         if (s_no_memory || !stream_sample_rate(&rate)) {

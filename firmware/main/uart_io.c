@@ -48,6 +48,11 @@ void uart_io_printf(const char *fmt, ...)
     uart_io_write(line, (size_t)n);
 }
 
+void uart_io_flush(void)
+{
+    uart_wait_tx_done(PORT, portMAX_DELAY);
+}
+
 int uart_io_getc(void)
 {
     uint8_t c;
